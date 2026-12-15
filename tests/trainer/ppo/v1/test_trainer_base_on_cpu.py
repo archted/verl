@@ -613,3 +613,36 @@ def test_write_generations_sparse_score(tmp_path, extra_scores, expected):
     rows = [json.loads(line) for line in (tmp_path / "3.jsonl").read_text().splitlines()]
     assert [row["score"] for row in rows] == expected
     assert [row["acc"] for row in rows] == [None, 1.0]
+
+
+def test_zero_variance_abort_is_opt_in_and_consecutive(monkeypatch):
+    trainer = object.__new__(_StubTrainer)
+    flat = {"critic/score/min": 0.8, "critic/score/max": 0.8}
+    monkeypatch.delenv("VERL_ZERO_VAR_ABORT_STEPS", raising=False)
+    trainer._check_zero_variance_reward(flat)
+    monkeypatch.setenv("VERL_ZERO_VAR_ABORT_STEPS", "2")
+    trainer._check_zero_variance_reward(flat)
+    trainer._check_zero_variance_reward({**flat, "critic/score/max": 2.0})
+    trainer._check_zero_variance_reward(flat)
+    trainer._check_zero_variance_reward({})
+    trainer._check_zero_variance_reward(flat)
+    with pytest.raises(RuntimeError, match="Constant reward"):
+        trainer._check_zero_variance_reward(flat)
+    monkeypatch.setenv("VERL_ZERO_VAR_ABORT_STEPS", "0")
+    trainer._check_zero_variance_reward(flat)
+
+
+def test_jagged_recovery_checks_layout():
+    from verl.utils.tensor.tensordict_utils import _unbind_jagged_rows
+
+    tensor = MagicMock(layout=torch.jagged, _ragged_idx=1)
+    tensor.unbind.side_effect = RuntimeError("unbind failed")
+    tensor.values.return_value = torch.arange(12).view(4, 3)
+    tensor.offsets.return_value = torch.tensor([0, 1, 4])
+    tensor.lengths.return_value = None
+    a, b = _unbind_jagged_rows(tensor)
+    assert torch.equal(a, tensor.values()[:1])
+    assert torch.equal(b, tensor.values()[1:])
+    tensor._ragged_idx = 2
+    with pytest.raises(RuntimeError, match="unbind failed"):
+        _unbind_jagged_rows(tensor)

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import logging
+from itertools import pairwise
 from typing import Any, Iterable
 
 import numpy as np
@@ -428,6 +429,20 @@ def get_tensordict(tensor_dict: dict[str, torch.Tensor | list], non_tensor_dict:
     return TensorDict(source=tensor_dict, batch_size=batch_size)
 
 
+def _unbind_jagged_rows(tensor: torch.Tensor):
+    """Recover contiguous leading-axis jagged rows after TransferQueue reconstruction."""
+    try:
+        return tensor.unbind()
+    except RuntimeError:
+        if tensor.layout != torch.jagged or tensor._ragged_idx != 1 or tensor.lengths() is not None:
+            raise
+        values = tensor.values()
+        offsets = tensor.offsets().tolist()
+        if offsets[0] != 0 or offsets[-1] != values.shape[0] or any(a > b for a, b in pairwise(offsets)):
+            raise
+        return [values[a:b] for a, b in pairwise(offsets)]
+
+
 def index_select_tensor_dict(batch: TensorDict, indices: torch.Tensor | list[int]) -> TensorDict:
     """Select rows from a TensorDict using indices.
 
@@ -465,7 +480,7 @@ def index_select_tensor_dict(batch: TensorDict, indices: torch.Tensor | list[int
             if isinstance(tensor, torch.Tensor) and not tensor.is_nested:
                 data_dict[key] = tensor[indices]
             elif isinstance(tensor, torch.Tensor) and tensor.is_nested:
-                tensor_lst = tensor.unbind()  # for performance
+                tensor_lst = _unbind_jagged_rows(tensor)
                 selected_tensors = [tensor_lst[idx] for idx in indices]
                 data_dict[key] = nested_tensor_from_tensor_list(
                     selected_tensors, ragged_idx=getattr(tensor, "_ragged_idx", tensor.dim() - 1)
