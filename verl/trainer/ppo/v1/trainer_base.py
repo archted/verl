@@ -603,6 +603,7 @@ class PPOTrainer(ABC):
 
             dapo_filtered_reward_counts = metrics.pop(DAPO_FILTERED_REWARD_COUNTS_KEY, None)
             self.logger.log(data=metrics, step=self.global_steps)
+            self._check_zero_variance_reward(metrics)
             if dapo_filtered_reward_counts:
                 self.dapo_filtered_reward_logger.log(
                     self.config.trainer.logger, dapo_filtered_reward_counts, self.global_steps
@@ -1312,6 +1313,21 @@ class PPOTrainer(ABC):
         # Log to each configured logger
         self.validation_generations_logger.log(self.config.trainer.logger, samples, self.global_steps)
 
+    def _check_zero_variance_reward(self, metrics: dict) -> None:
+        """Opt in per run. Count consecutive flat batches, not individual prompt groups."""
+        limit = int(os.getenv("VERL_ZERO_VAR_ABORT_STEPS", "0"))
+        low, high = metrics.get("critic/score/min"), metrics.get("critic/score/max")
+        if limit <= 0 or low is None or high is None or low != high:
+            self._zero_var_steps = 0
+            return
+        self._zero_var_steps = getattr(self, "_zero_var_steps", 0) + 1
+        logger.warning("Constant reward %s for %d/%d steps", low, self._zero_var_steps, limit)
+        if self._zero_var_steps >= limit:
+            raise RuntimeError(
+                f"Constant reward ({low}) for {self._zero_var_steps} consecutive steps. "
+                "Check the judge and rollouts, or set VERL_ZERO_VAR_ABORT_STEPS=0 to disable."
+            )
+
     @staticmethod
     def _write_generations(inputs, outputs, gts, scores, reward_extra_infos_dict, dump_path, global_steps):
         """Write generation samples as JSONL (runs in background thread)."""
@@ -1329,6 +1345,9 @@ class PPOTrainer(ABC):
 
         for k, v in reward_extra_infos_dict.items():
             if len(v) == n:
+                # Validation pads missing reward extras with None for scalar scorers.
+                if k == "score":
+                    v = [score if extra is None else extra for score, extra in zip(scores, v, strict=True)]
                 base_data[k] = v
 
         def json_encode_default(obj):
