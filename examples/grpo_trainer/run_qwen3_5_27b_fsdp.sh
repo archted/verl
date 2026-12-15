@@ -20,7 +20,8 @@ ROLLOUT_GPU_MEM_UTIL=${ROLLOUT_GPU_MEM_UTIL:-0.6}
 
 RAY_DATA_HOME=${RAY_DATA_HOME:-"${HOME}/verl"}
 MODEL_PATH=${MODEL_PATH:-"${RAY_DATA_HOME}/models/Qwen3.5-27B"}
-CKPTS_DIR=${CKPTS_DIR:-"${RAY_DATA_HOME}/ckpts/${PROJECT_NAME}/${EXPERIMENT_NAME}"}
+# Leave unset to use the trainer default checkpoint directory.
+CKPTS_DIR=${CKPTS_DIR:-}
 TRAIN_FILE=${TRAIN_FILE:-"${RAY_DATA_HOME}/data/geo3k/train.parquet"}
 TEST_FILE=${TEST_FILE:-"${RAY_DATA_HOME}/data/geo3k/test.parquet"}
 WORKING_DIR=${WORKING_DIR:-"${PWD}"}
@@ -39,8 +40,8 @@ case "${DEVICE}" in
         export HCCL_HOST_SOCKET_PORT_RANGE=60000-60050
         export HCCL_NPU_SOCKET_PORT_RANGE=61000-61050
         export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
-        n_devices_per_node=16
-        fsdp_size=16
+        n_devices_per_node=${NDEVICES_PER_NODE:-16}
+        fsdp_size=${FSDP_SIZE:-16}
         ;;
     *)
         echo "Unsupported DEVICE=${DEVICE}. Expected 'gpu' or 'npu'." >&2
@@ -128,12 +129,15 @@ TRAINER=(
     trainer.n_gpus_per_node=${n_devices_per_node}
     trainer.nnodes=${NNODES}
     trainer.balance_batch=False
-    trainer.resume_from_path=checkpoints/
     trainer.val_before_train=True
     trainer.save_freq=5
     trainer.test_freq=5
     trainer.total_epochs=15
 )
+
+if [ -n "${CKPTS_DIR}" ]; then
+    TRAINER+=(trainer.default_local_dir="${CKPTS_DIR}")
+fi
 
 ########################### launch ###########################
 # uv (set VERL_USE_UV=0 for system python): GPU vllm/sglang × fsdp run the driver and every Ray worker

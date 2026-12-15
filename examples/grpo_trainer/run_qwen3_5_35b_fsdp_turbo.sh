@@ -15,13 +15,14 @@ NNODES=${NNODES:-1}
 
 GEN_TP=${GEN_TP:-4}
 SP_SIZE=${SP_SIZE:-1}
-EP_SIZE=${EP_SIZE:-8}
+EP_SIZE=${EP_SIZE:-}
 FSDP_SIZE=${FSDP_SIZE:-}
 ROLLOUT_GPU_MEM_UTIL=${ROLLOUT_GPU_MEM_UTIL:-0.5}
 
 RAY_DATA_HOME=${RAY_DATA_HOME:-"${HOME}/verl"}
 MODEL_PATH=${MODEL_PATH:-"${RAY_DATA_HOME}/models/Qwen3.5-35B-A3B"}
-CKPTS_DIR=${CKPTS_DIR:-"${RAY_DATA_HOME}/ckpts/${PROJECT_NAME}/${EXPERIMENT_NAME}"}
+# Leave unset to use the trainer default checkpoint directory.
+CKPTS_DIR=${CKPTS_DIR:-}
 TRAIN_FILE=${TRAIN_FILE:-"${RAY_DATA_HOME}/data/geo3k/train.parquet"}
 TEST_FILE=${TEST_FILE:-"${RAY_DATA_HOME}/data/geo3k/test.parquet"}
 WORKING_DIR=${WORKING_DIR:-"${PWD}"}
@@ -36,6 +37,7 @@ ep_use_fused_ops=False
 
 case "${DEVICE}" in
     gpu)
+        EP_SIZE=${EP_SIZE:-8}
         ;;
     npu)
         export HCCL_CONNECT_TIMEOUT=1500
@@ -47,9 +49,9 @@ case "${DEVICE}" in
         export TASK_QUEUE_ENABLE=2
         export MULTI_STREAM_MEMORY_REUSE=1
         export HCCL_OP_EXPANSION_MODE="AIV"
-        n_devices_per_node=16
-        fsdp_size=16
-        EP_SIZE=16
+        n_devices_per_node=${NDEVICES_PER_NODE:-16}
+        fsdp_size=${FSDP_SIZE:-16}
+        EP_SIZE=${EP_SIZE:-${fsdp_size}}
         ep_use_fused_ops=True
         ;;
     *)
@@ -210,12 +212,15 @@ TRAINER=(
     trainer.n_gpus_per_node=${n_devices_per_node}
     trainer.nnodes=${NNODES}
     trainer.balance_batch=False
-    trainer.resume_from_path=checkpoints/
     trainer.val_before_train=True
     trainer.save_freq=-1
     trainer.test_freq=10
     trainer.total_epochs=100
 )
+
+if [ -n "${CKPTS_DIR}" ]; then
+    TRAINER+=(trainer.default_local_dir="${CKPTS_DIR}")
+fi
 
 case "${DEVICE}" in
     gpu)
